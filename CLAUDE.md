@@ -1,49 +1,48 @@
 # heroku-buildpack-ruby-duckdb
 
-This buildpack installs the DuckDB native library (`libduckdb.so`) into a Heroku slug so the `duckdb` Ruby gem can compile and run. It is used by `stern-etl`.
+This buildpack installs the DuckDB native library (`libduckdb.so`) into a Heroku slug so the `duckdb` Ruby gem can compile and run. It serves `stern-etl` and `stern-liability`, which both build from `#master` (Heroku apps, review apps via `app.json`, and both CI workflows).
 
 Global preferences in `~/.claude/CLAUDE.md` (writing style, commit/PR conventions) apply here too.
 
 ## When to make changes
 
-**Only when upgrading DuckDB in stern-etl.** No other work happens in this repo. If the `duckdb` gem version in stern-etl's `Gemfile` is being bumped, the native library version in this buildpack must match.
+**Only when an app moves its `duckdb` gem to a version `bin/compile` has no `case` entry for.** No other work happens in this repo. `bin/compile` reads the gem version from the app's own `Gemfile.lock` (`duckdb (2.0.1.0)` → `2.0.1`) and installs the matching libduckdb, so each app moves when its own lockfile bump deploys. Land the new entry here before the app's gem bump.
 
 ## Upgrade checklist
 
-1. Find the target version (e.g. `1.4.3`) from the `duckdb` gem release notes or stern-etl's `Gemfile`.
+1. Take the libduckdb version from the gem version: its first three parts (gem `2.0.1.0` → `2.0.1`).
 
-2. Get the SHA256 for `libduckdb-linux-amd64.zip` at that version:
+2. Find the Linux amd64 shared-library asset and its digest:
    ```bash
-   curl -fsSL https://github.com/duckdb/duckdb/releases/download/v<VERSION>/libduckdb-linux-amd64.zip \
-     | sha256sum
+   gh release view v<VERSION> -R duckdb/duckdb --json assets \
+     --jq '.assets[] | select(.name | test("linux-amd64")) | "\(.name) \(.digest)"'
    ```
-   Always verify against the checksum published on the DuckDB GitHub release page before using it.
+   From 2.0 the asset is `duckdb-shared-libs-linux-amd64.tar.gz`; through 1.x it was `libduckdb-linux-amd64.zip`. Confirm the digest by downloading the asset and running `sha256sum` on it.
 
-3. Update `bin/compile`:
-   - `DUCKDB_VERSION` on line 23
-   - `EXPECTED_SHA256` on line 28
+3. Add a `case` entry in `bin/compile` setting `ASSET` and `EXPECTED_SHA256`. Keep every entry an app still pins; drop one only when no app's lockfile uses it.
 
 4. Commit, push, open a PR. The PR title must begin with the ClickUp ticket ID (from the branch name).
 
-5. After merging, update stern-etl's buildpack reference if the URL or branch changed.
+5. After merging, bump the gem in the app. Its next CI run and deploy pick up the new entry.
 
 ## How the buildpack works
 
 `bin/compile` runs during `heroku build`:
 
-- Downloads `libduckdb-linux-amd64.zip` from the DuckDB GitHub releases for `$DUCKDB_VERSION`.
+- Reads the `duckdb` gem version from `$BUILD_DIR/Gemfile.lock` and fails the build if there is no `case` entry for it.
+- Downloads that version's asset (`.zip` or `.tar.gz`) from the DuckDB GitHub releases.
 - Verifies the SHA256 before extracting (build fails hard on mismatch).
-- Installs `libduckdb.so` and headers into `$BUILD_DIR/vendor/duckdb/`.
-- Caches the tarball in `$CACHE_DIR` so subsequent deploys skip the download.
+- Installs `libduckdb.so` and the `duckdb*` headers into `$BUILD_DIR/vendor/duckdb/`.
+- Caches the install in `$CACHE_DIR` per version, so subsequent deploys skip the download.
 - Copies the library to `$HOME/vendor/duckdb/` at runtime.
 
-The stern-etl `Procfile` expects `BUNDLE_BUILD__DUCKDB` to point at this vendor path:
+Each app points `BUNDLE_BUILD__DUCKDB` at this vendor path:
 ```
 --with-duckdb-include=/app/vendor/duckdb/include --with-duckdb-lib=/app/vendor/duckdb/lib
 ```
 
 ## Files
 
-- `bin/compile` — the only file that ever changes. Version and checksum live here.
-- `bin/detect` — always returns true (no detection logic needed).
-- `bin/release` — empty; no runtime config exported.
+- `bin/compile`: the only file that ever changes. The per-version asset and checksum live in its `case`.
+- `bin/detect`: always returns true (no detection logic needed).
+- `bin/release`: empty; no runtime config exported.
